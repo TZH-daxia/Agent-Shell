@@ -177,18 +177,37 @@ async def _guide_or_execute(
         yield ev("done", {})
         return
 
-    # ---- all required slots collected -> execute the task endpoint ---- #
-    yield ev("step", {"stage": "executing", "status": "running", "label": f"正在调用「{task['name']}」接口…"})
+    # ---- all required slots collected -> execute the task pipeline ---- #
     t0 = time.perf_counter()
-    result = await task_runner.execute(task, sess["slots"])
+    result: dict[str, Any] | None = None
+    async for event, data in task_runner.run_pipeline(task, sess["slots"]):
+        if event == "result":
+            result = data
+        else:
+            yield ev(event, data)
+    if result is None:
+        result = {
+            "ok": False,
+            "response": None,
+            "error": "任务没有配置可执行的步骤",
+            "status": None,
+            "mock": bool(task.get("mock", True)),
+            "steps": [],
+            "failed_step": None,
+        }
+    steps_summary = ", ".join(
+        f"{s.get('name')}={'ok' if s.get('ok') else 'fail'}(status={s.get('status')}, attempts={s.get('attempts')})"
+        for s in result.get("steps") or []
+    )
     log.info(
-        "[task_call] task=%s(%s) mock=%s ok=%s status=%s duration=%.0fms slots=%s",
+        "[task_call] task=%s(%s) mock=%s ok=%s failed_step=%s duration=%.0fms steps=[%s] slots=%s",
         task["name"],
         task["id"],
         bool(task.get("mock", True)),
         result.get("ok"),
-        result.get("status"),
+        result.get("failed_step"),
         (time.perf_counter() - t0) * 1000,
+        steps_summary,
         json.dumps(sess["slots"], ensure_ascii=False),
     )
     yield ev(
@@ -198,18 +217,12 @@ async def _guide_or_execute(
             "task_id": task["id"],
             "task_name": task["name"],
             "slots": sess["slots"],
-            "response": result.get("data"),
+            "response": result.get("response"),
             "error": result.get("error"),
             "status": result.get("status"),
-            "mock": bool(task.get("mock", True)),
-        },
-    )
-    yield ev(
-        "step",
-        {
-            "stage": "executing",
-            "status": "done" if result.get("ok") else "error",
-            "label": "接口调用成功" if result.get("ok") else f"接口调用失败：{result.get('error')}",
+            "mock": bool(result.get("mock", True)),
+            "steps": result.get("steps") or [],
+            "failed_step": result.get("failed_step"),
         },
     )
 

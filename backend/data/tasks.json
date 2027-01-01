@@ -47,7 +47,41 @@
         "example": "13800138000"
       }
     ],
-    "enabled": true
+    "enabled": true,
+    "steps": [
+      {
+        "key": "main",
+        "name": "订单查询",
+        "type": "request",
+        "mock": true,
+        "method": "GET",
+        "url": "",
+        "headers": {},
+        "content_type": "json",
+        "mock_response": {
+          "order_no": "{{order_no}}",
+          "status": "运输中",
+          "carrier": "顺丰速运",
+          "tracking_no": "SF1392018842",
+          "latest": "快件已到达【杭州转运中心】，预计 1 天内送达",
+          "items": [
+            {
+              "name": "无线降噪耳机",
+              "qty": 1
+            }
+          ],
+          "amount": 399.0
+        },
+        "fields": [],
+        "params": {},
+        "interval_ms": 2000,
+        "timeout_s": 120,
+        "progress_path": "",
+        "until": null,
+        "fail_when": null
+      }
+    ],
+    "content_type": "json"
   },
   {
     "id": "refund_apply",
@@ -98,7 +132,35 @@
         "example": "399"
       }
     ],
-    "enabled": true
+    "enabled": true,
+    "steps": [
+      {
+        "key": "main",
+        "name": "退货退款申请",
+        "type": "request",
+        "mock": true,
+        "method": "POST",
+        "url": "",
+        "headers": {},
+        "content_type": "json",
+        "mock_response": {
+          "refund_no": "RF20270101001",
+          "order_no": "{{order_no}}",
+          "amount": "{{amount}}",
+          "reason": "{{reason}}",
+          "audit_status": "已提交审核",
+          "estimate": "审核通过后 1-3 个工作日内原路退回"
+        },
+        "fields": [],
+        "params": {},
+        "interval_ms": 2000,
+        "timeout_s": 120,
+        "progress_path": "",
+        "until": null,
+        "fail_when": null
+      }
+    ],
+    "content_type": "json"
   },
   {
     "id": "store_appointment",
@@ -149,6 +211,164 @@
         "example": "明天下午 3 点"
       }
     ],
-    "enabled": true
+    "enabled": true,
+    "steps": [
+      {
+        "key": "main",
+        "name": "门店预约",
+        "type": "request",
+        "mock": true,
+        "method": "POST",
+        "url": "",
+        "headers": {},
+        "content_type": "json",
+        "mock_response": {
+          "appointment_no": "AP2027010188",
+          "store": "杭州西湖旗舰店",
+          "name": "{{name}}",
+          "phone": "{{phone}}",
+          "time": "{{time}}",
+          "tips": "请提前 10 分钟到店，凭预约号在服务台登记"
+        },
+        "fields": [],
+        "params": {},
+        "interval_ms": 2000,
+        "timeout_s": 120,
+        "progress_path": "",
+        "until": null,
+        "fail_when": null
+      }
+    ],
+    "content_type": "json"
+  },
+  {
+    "id": "report_export",
+    "name": "报表导出",
+    "description": "按报表类型导出数据报表：先创建导出任务，再等待生成完成，最后取回下载链接。",
+    "keywords": [
+      "导出",
+      "报表",
+      "下载",
+      "数据报告",
+      "生成报表"
+    ],
+    "fields": [
+      {
+        "name": "report_type",
+        "label": "报表类型",
+        "type": "string",
+        "required": true,
+        "question": "请说明您要导出哪种报表（如：订单报表、库存报表）。",
+        "example": "订单报表"
+      },
+      {
+        "name": "date",
+        "label": "统计日期",
+        "type": "string",
+        "required": false,
+        "question": "如果有需要，也可以告诉我统计日期（如：2027-01-01）。",
+        "example": "2027-01-01"
+      }
+    ],
+    "steps": [
+      {
+        "key": "create_job",
+        "name": "创建导出任务",
+        "type": "request",
+        "mock": true,
+        "method": "POST",
+        "url": "",
+        "headers": {},
+        "content_type": "json",
+        "mock_response": {
+          "job_id": "JOB-20270101-001",
+          "status": "queued",
+          "report_type": "{{report_type}}"
+        },
+        "fields": [
+          "report_type",
+          "date"
+        ],
+        "params": {},
+        "interval_ms": 2000,
+        "timeout_s": 120,
+        "progress_path": "",
+        "until": null,
+        "fail_when": null
+      },
+      {
+        "key": "poll_job",
+        "name": "查询生成进度",
+        "type": "poll",
+        "mock": true,
+        "method": "GET",
+        "url": "",
+        "headers": {},
+        "content_type": "json",
+        "mock_response": {
+          "job_id": "{{steps.create_job.response.job_id}}",
+          "status": "done",
+          "progress": 100
+        },
+        "fields": [],
+        "params": {},
+        "interval_ms": 2000,
+        "timeout_s": 120,
+        "progress_path": "progress",
+        "until": {
+          "path": "status",
+          "op": "in",
+          "value": [
+            "done"
+          ]
+        },
+        "fail_when": {
+          "path": "status",
+          "op": "in",
+          "value": [
+            "failed",
+            "canceled"
+          ]
+        }
+      },
+      {
+        "key": "get_result",
+        "name": "获取导出结果",
+        "type": "request",
+        "mock": true,
+        "method": "GET",
+        "url": "",
+        "headers": {},
+        "content_type": "json",
+        "mock_response": {
+          "report_type": "{{report_type}}",
+          "job_id": "{{steps.create_job.response.job_id}}",
+          "status": "success",
+          "file_name": "{{report_type}}-20270101.xlsx",
+          "download_url": "https://cdn.example.com/reports/JOB-20270101-001.xlsx",
+          "valid_until": "2027-01-08"
+        },
+        "fields": [
+          "report_type"
+        ],
+        "params": {},
+        "interval_ms": 2000,
+        "timeout_s": 120,
+        "progress_path": "",
+        "until": null,
+        "fail_when": null
+      }
+    ],
+    "enabled": true,
+    "mock": true,
+    "method": "POST",
+    "url": "",
+    "headers": {},
+    "content_type": "json",
+    "mock_response": {
+      "job_id": "JOB-20270101-001",
+      "status": "queued",
+      "report_type": "{{report_type}}"
+    }
   }
 ]

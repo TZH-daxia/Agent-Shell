@@ -11,6 +11,7 @@ import uuid
 from typing import Any
 
 from app.config import DATA_DIR, TASKS_FILE
+from app.domain.models import normalize_task
 
 _lock = threading.Lock()
 
@@ -148,6 +149,102 @@ def _default_tasks() -> list[dict[str, Any]]:
             ],
             "enabled": True,
         },
+        {
+            "id": "report_export",
+            "name": "报表导出",
+            "description": "按报表类型导出数据报表：先创建导出任务，再等待生成完成，最后取回下载链接。",
+            "keywords": ["导出", "报表", "下载", "数据报告", "生成报表"],
+            "fields": [
+                {
+                    "name": "report_type",
+                    "label": "报表类型",
+                    "type": "string",
+                    "required": True,
+                    "question": "请说明您要导出哪种报表（如：订单报表、库存报表）。",
+                    "example": "订单报表",
+                },
+                {
+                    "name": "date",
+                    "label": "统计日期",
+                    "type": "string",
+                    "required": False,
+                    "question": "如果有需要，也可以告诉我统计日期（如：2027-01-01）。",
+                    "example": "2027-01-01",
+                },
+            ],
+            "steps": [
+                {
+                    "key": "create_job",
+                    "name": "创建导出任务",
+                    "type": "request",
+                    "mock": True,
+                    "method": "POST",
+                    "url": "",
+                    "headers": {},
+                    "content_type": "json",
+                    "mock_response": {
+                        "job_id": "JOB-20270101-001",
+                        "status": "queued",
+                        "report_type": "{{report_type}}",
+                    },
+                    "fields": ["report_type", "date"],
+                    "params": {},
+                    "interval_ms": 2000,
+                    "timeout_s": 120,
+                    "progress_path": "",
+                    "until": None,
+                    "fail_when": None,
+                },
+                {
+                    "key": "poll_job",
+                    "name": "查询生成进度",
+                    "type": "poll",
+                    "mock": True,
+                    "method": "GET",
+                    "url": "",
+                    "headers": {},
+                    "content_type": "json",
+                    "mock_response": {
+                        "job_id": "{{steps.create_job.response.job_id}}",
+                        "status": "done",
+                        "progress": 100,
+                    },
+                    "fields": [],
+                    "params": {},
+                    "interval_ms": 2000,
+                    "timeout_s": 120,
+                    "progress_path": "progress",
+                    "until": {"path": "status", "op": "in", "value": ["done"]},
+                    "fail_when": {"path": "status", "op": "in", "value": ["failed", "canceled"]},
+                },
+                {
+                    "key": "get_result",
+                    "name": "获取导出结果",
+                    "type": "request",
+                    "mock": True,
+                    "method": "GET",
+                    "url": "",
+                    "headers": {},
+                    "content_type": "json",
+                    "mock_response": {
+                        "report_type": "{{report_type}}",
+                        "job_id": "{{steps.create_job.response.job_id}}",
+                        "status": "success",
+                        "file_name": "{{report_type}}-20270101.xlsx",
+                        "download_url": "https://cdn.example.com/reports/JOB-20270101-001.xlsx",
+                        "valid_until": "2027-01-08",
+                    },
+                    "fields": ["report_type"],
+                    "params": {},
+                    "interval_ms": 2000,
+                    "timeout_s": 120,
+                    "progress_path": "",
+                    "until": None,
+                    "fail_when": None,
+                },
+            ],
+            "enabled": True,
+        },
     ]
 
 
@@ -155,12 +252,14 @@ def load_tasks() -> list[dict[str, Any]]:
     with _lock:
         if not TASKS_FILE.exists():
             DATA_DIR.mkdir(parents=True, exist_ok=True)
-            tasks = _default_tasks()
+            tasks = [normalize_task(t) for t in _default_tasks()]
             TASKS_FILE.write_text(json.dumps(tasks, ensure_ascii=False, indent=2), encoding="utf-8")
             return tasks
         try:
             data = json.loads(TASKS_FILE.read_text(encoding="utf-8"))
-            return data if isinstance(data, list) else []
+            if not isinstance(data, list):
+                return []
+            return [normalize_task(t) for t in data if isinstance(t, dict)]
         except Exception:
             return []
 

@@ -1,11 +1,13 @@
 import { defineStore } from 'pinia'
 import { ref } from 'vue'
-import { resetSession, streamChat } from '@/api'
+import { resetSession, streamChat, type StepResult } from '@/api'
 
 export interface ChatStep {
   stage: string
   status: 'running' | 'done' | 'error'
   label: string
+  step_key?: string
+  progress?: unknown
 }
 
 export interface ChatState {
@@ -30,6 +32,8 @@ export interface ChatResult {
   error: string | null
   status: number | null
   mock: boolean
+  steps?: StepResult[]
+  failed_step?: string | null
 }
 
 export interface TaskOption {
@@ -86,10 +90,13 @@ export const useChatStore = defineStore('chat', () => {
   let abortCtrl: AbortController | null = null
 
   function upsertStep(steps: ChatStep[], incoming: ChatStep) {
-    const existing = steps.find((s) => s.stage === incoming.stage)
+    const existing = steps.find(
+      (s) => s.stage === incoming.stage && (s.step_key || '') === (incoming.step_key || ''),
+    )
     if (existing) {
       existing.status = incoming.status
       existing.label = incoming.label
+      if (incoming.progress !== undefined) existing.progress = incoming.progress
     } else {
       steps.push({ ...incoming })
     }

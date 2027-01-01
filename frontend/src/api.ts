@@ -1,4 +1,13 @@
 export type FieldLocation = 'auto' | 'query' | 'path' | 'body'
+export type TaskMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
+export type StepType = 'request' | 'poll'
+export type ConditionOp = 'eq' | 'neq' | 'in' | 'contains' | 'exists'
+
+export interface StepCondition {
+  path: string
+  op: ConditionOp
+  value?: unknown
+}
 
 export interface TaskField {
   name: string
@@ -10,19 +19,42 @@ export interface TaskField {
   location: FieldLocation
 }
 
+export interface TaskStep {
+  key: string
+  name: string
+  type: StepType
+  mock: boolean
+  method: TaskMethod
+  url: string
+  headers: Record<string, string>
+  content_type: 'json' | 'form'
+  mock_response: unknown
+  /** 该步骤使用的任务级字段标识；为空表示使用任务的全部字段 */
+  fields: string[]
+  /** 额外参数（可含 `{{steps.<key>.response.<path>}}` 引用） */
+  params: Record<string, unknown>
+  interval_ms: number
+  timeout_s: number
+  progress_path: string
+  until: StepCondition | null
+  fail_when: StepCondition | null
+}
+
 export interface TaskDef {
   id: string
   name: string
   description: string
   keywords: string[]
-  mock: boolean
-  method: 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE'
-  url: string
-  headers: Record<string, string>
-  content_type: 'json' | 'form'
-  mock_response: unknown
+  steps: TaskStep[]
   fields: TaskField[]
   enabled: boolean
+  // 旧版单接口字段（保留兼容，前端不再使用）
+  mock?: boolean
+  method?: TaskMethod
+  url?: string
+  headers?: Record<string, string>
+  content_type?: 'json' | 'form'
+  mock_response?: unknown
 }
 
 export interface Health {
@@ -32,12 +64,28 @@ export interface Health {
   task_count: number
 }
 
+export interface StepResult {
+  key: string
+  name: string
+  type: StepType
+  ok: boolean
+  status: number | null
+  mock: boolean
+  data: unknown
+  error: string | null
+  attempts: number
+  progress?: unknown
+}
+
 export interface TestResult {
   slots: Record<string, unknown>
   ok: boolean
   status: number | null
-  data: unknown
   error: string | null
+  mock: boolean
+  response: unknown
+  steps: StepResult[]
+  failed_step: string | null
 }
 
 async function request<T>(url: string, init?: RequestInit): Promise<T> {

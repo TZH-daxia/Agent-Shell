@@ -16,9 +16,9 @@ import {
   Wrench,
   XCircle,
 } from 'lucide-vue-next'
-import { computed, reactive, ref } from 'vue'
+import { reactive, ref } from 'vue'
 import { toast } from 'vue-sonner'
-import type { TaskDef } from '@/api'
+import type { TaskDef, TestResult } from '@/api'
 import TaskEditorDialog from '@/components/TaskEditorDialog.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -88,12 +88,39 @@ async function confirmDelete() {
   }
 }
 
+function primaryBadge(t: TaskDef): string {
+  const steps = t.steps || []
+  if (steps.length > 1) return `多接口 · ${steps.length} 步`
+  const s = steps[0]
+  if (!s) return '未配置步骤'
+  return s.mock ? 'Mock 演示' : `${s.method} 真实接口`
+}
+
+function hasRealStep(t: TaskDef): boolean {
+  return (t.steps || []).some((s) => !s.mock)
+}
+
+function stepChain(t: TaskDef): string {
+  return (t.steps || [])
+    .map((s, i) => `${i + 1}. ${s.name || s.key}${s.type === 'poll' ? '（轮询）' : ''}`)
+    .join(' → ')
+}
+
+function prettyValue(v: unknown): string {
+  if (typeof v === 'string') return v
+  try {
+    return JSON.stringify(v, null, 2)
+  } catch {
+    return String(v)
+  }
+}
+
 // ---------- test run ----------
 const testOpen = ref(false)
 const testTask = ref<TaskDef | null>(null)
 const testSlots = reactive<Record<string, string>>({})
 const testing = ref(false)
-const testResult = ref<{ ok: boolean; data: unknown; error: string | null; status: number | null } | null>(null)
+const testResult = ref<TestResult | null>(null)
 const testError = ref('')
 
 function openTest(task: TaskDef) {
@@ -105,16 +132,6 @@ function openTest(task: TaskDef) {
   testOpen.value = true
 }
 
-const testPretty = computed(() => {
-  if (!testResult.value) return ''
-  const payload = testResult.value.ok ? testResult.value.data : testResult.value.error
-  try {
-    return JSON.stringify(payload, null, 2)
-  } catch {
-    return String(payload)
-  }
-})
-
 async function runTest() {
   if (!testTask.value) return
   testing.value = true
@@ -124,7 +141,7 @@ async function runTest() {
     const slots: Record<string, string> = {}
     for (const [k, v] of Object.entries(testSlots)) if (v.trim() !== '') slots[k] = v.trim()
     const res = await store.runTest(testTask.value.id, slots)
-    testResult.value = { ok: res.ok, data: res.data, error: res.error, status: res.status }
+    testResult.value = res
   } catch (err: any) {
     testError.value = err?.message || '测试失败'
   } finally {
@@ -183,8 +200,8 @@ async function runTest() {
               <div class="min-w-0">
                 <CardTitle class="truncate text-base">{{ t.name }}</CardTitle>
                 <div class="mt-1.5 flex flex-wrap items-center gap-1.5">
-                  <Badge :variant="t.mock ? 'secondary' : 'default'" class="text-[11px]">
-                    {{ t.mock ? 'Mock 演示' : `${t.method} 真实接口` }}
+                  <Badge :variant="hasRealStep(t) ? 'default' : 'secondary'" class="text-[11px]">
+                    {{ primaryBadge(t) }}
                   </Badge>
                   <Badge v-if="!t.enabled" variant="outline" class="text-[11px]">已停用</Badge>
                   <span class="font-mono text-[11px] text-muted-foreground/70">{{ t.id }}</span>
@@ -201,11 +218,11 @@ async function runTest() {
           </p>
 
           <div
-            v-if="!t.mock && t.url"
-            class="truncate rounded-md bg-muted/40 px-2 py-1 font-mono text-[11px] text-muted-foreground"
-            :title="`${t.method} ${t.url}`"
+            v-if="t.steps?.length"
+            class="truncate rounded-md bg-muted/40 px-2 py-1 text-[11px] text-muted-foreground"
+            :title="stepChain(t)"
           >
-            {{ t.method }} {{ t.url }}
+            {{ stepChain(t) }}
           </div>
 
           <div v-if="t.keywords.length" class="flex flex-wrap gap-1.5">
@@ -284,7 +301,8 @@ async function runTest() {
         <DialogHeader>
           <DialogTitle>测试调用 · {{ testTask?.name }}</DialogTitle>
           <DialogDescription>
-            填入字段值模拟 Agent 收集完必填信息后的接口调用（{{ testTask?.mock ? 'Mock 演示模式' : '真实接口' }}）。
+            填入字段值模拟 Agent 收集完必填信息后的接口调用（{{ testTask?.steps?.length || 1 }} 个步骤，
+            {{ testTask?.steps?.some((s) => !s.mock) ? '含真实接口' : 'Mock 演示模式' }}）。
           </DialogDescription>
         </DialogHeader>
 
@@ -305,15 +323,43 @@ async function runTest() {
         </div>
 
         <div v-if="testResult" class="space-y-2">
-          <div class="flex items-center gap-2 text-sm">
+          <div class="flex flex-wrap items-center gap-2 text-sm">
             <CheckCircle2 v-if="testResult.ok" class="size-4 text-emerald-600" />
             <XCircle v-else class="size-4 text-destructive" />
             <span :class="testResult.ok ? 'text-emerald-700' : 'text-destructive'">
               {{ testResult.ok ? '调用成功' : '调用失败' }}
             </span>
+            <Badge v-if="testResult.steps.length > 1" variant="outline" class="text-[11px]">
+              {{ testResult.steps.length }} 个接口
+            </Badge>
+            <Badge v-if="testResult.mock" variant="outline" class="text-[11px]">Mock 演示</Badge>
             <Badge v-if="testResult.status" variant="outline" class="text-[11px]">HTTP {{ testResult.status }}</Badge>
           </div>
-          <pre class="max-h-56 overflow-auto scroll-thin rounded-lg bg-zinc-950 p-3 text-xs leading-5 text-zinc-100">{{ testPretty }}</pre>
+          <div v-if="!testResult.ok && testResult.error" class="text-xs text-destructive">{{ testResult.error }}</div>
+          <div class="space-y-2">
+            <div
+              v-for="(st, idx) in testResult.steps"
+              :key="st.key"
+              class="overflow-hidden rounded-lg border"
+              :class="st.ok ? 'border-border' : 'border-destructive/30'"
+            >
+              <div class="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/40 px-2.5 py-1.5 text-xs">
+                <div class="flex items-center gap-1.5 font-medium">
+                  <CheckCircle2 v-if="st.ok" class="size-3.5 text-emerald-600" />
+                  <XCircle v-else class="size-3.5 text-destructive" />
+                  {{ idx + 1 }}. {{ st.name }}
+                </div>
+                <div class="flex items-center gap-1.5">
+                  <Badge v-if="st.type === 'poll'" variant="outline" class="text-[10px]">
+                    轮询 {{ st.attempts }} 次
+                  </Badge>
+                  <Badge v-if="st.mock" variant="outline" class="text-[10px]">Mock</Badge>
+                  <Badge v-if="st.status" variant="outline" class="text-[10px]">HTTP {{ st.status }}</Badge>
+                </div>
+              </div>
+              <pre class="max-h-44 overflow-auto scroll-thin bg-zinc-950 p-3 text-xs leading-5 text-zinc-100">{{ prettyValue(st.ok ? st.data : st.error) }}</pre>
+            </div>
+          </div>
         </div>
 
         <DialogFooter>

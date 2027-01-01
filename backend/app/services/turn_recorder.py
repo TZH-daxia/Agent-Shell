@@ -54,13 +54,18 @@ class TurnRecorder:
             self.reply_text += str(data.get("text") or "")
         elif event == "step":
             stage = data.get("stage") or ""
-            existing = next((s for s in self.steps if s.get("stage") == stage), None)
+            step_key = data.get("step_key") or ""
+            existing = next(
+                (s for s in self.steps if s.get("stage") == stage and (s.get("step_key") or "") == step_key),
+                None,
+            )
+            payload = {"stage": stage, "status": data.get("status", ""), "label": data.get("label", "")}
+            if step_key:
+                payload["step_key"] = step_key
             if existing is not None:
-                existing.update({"status": data.get("status", ""), "label": data.get("label", "")})
+                existing.update(payload)
             else:
-                self.steps.append(
-                    {"stage": stage, "status": data.get("status", ""), "label": data.get("label", "")}
-                )
+                self.steps.append(payload)
         elif event == "state":
             self.state = data
             if data.get("task"):

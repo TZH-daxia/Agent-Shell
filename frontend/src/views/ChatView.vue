@@ -495,7 +495,7 @@ watch(
               <div class="min-w-0 flex-1 space-y-2.5">
                 <!-- steps -->
                 <div v-if="msg.steps?.length" class="space-y-1 pt-0.5">
-                  <div v-for="s in msg.steps" :key="s.stage" class="flex items-center gap-1.5">
+                  <div v-for="s in msg.steps" :key="s.stage + '-' + (s.step_key || '')" class="flex items-center gap-1.5">
                     <Loader2 v-if="s.status === 'running'" class="size-3.5 shrink-0 animate-spin text-primary" />
                     <CheckCircle2 v-else-if="s.status === 'done'" class="size-3.5 shrink-0 text-emerald-600" />
                     <XCircle v-else class="size-3.5 shrink-0 text-destructive" />
@@ -568,6 +568,9 @@ watch(
                       任务接口返回 · {{ msg.result.task_name }}
                     </div>
                     <div class="flex items-center gap-1.5">
+                      <Badge v-if="(msg.result.steps?.length || 0) > 1" variant="outline" class="text-[10px]">
+                        {{ msg.result.steps?.length }} 个接口
+                      </Badge>
                       <Badge v-if="msg.result.mock" variant="outline" class="text-[10px]">Mock 演示</Badge>
                       <Badge v-if="msg.result.status" variant="outline" class="text-[10px]">
                         HTTP {{ msg.result.status }}
@@ -577,7 +580,39 @@ watch(
                       </Badge>
                     </div>
                   </div>
-                  <div class="relative">
+                  <div v-if="msg.result.steps?.length" class="divide-y">
+                    <div v-for="(st, idx) in msg.result.steps" :key="st.key">
+                      <div class="flex flex-wrap items-center justify-between gap-2 bg-muted/20 px-3.5 py-1.5 text-xs">
+                        <div class="flex items-center gap-1.5 font-medium">
+                          <CheckCircle2 v-if="st.ok" class="size-3.5 text-emerald-600" />
+                          <XCircle v-else class="size-3.5 text-destructive" />
+                          {{ idx + 1 }}. {{ st.name }}
+                        </div>
+                        <div class="flex items-center gap-1.5">
+                          <Badge v-if="st.type === 'poll'" variant="outline" class="text-[10px]">
+                            轮询 {{ st.attempts }} 次
+                          </Badge>
+                          <Badge v-if="st.mock" variant="outline" class="text-[10px]">Mock</Badge>
+                          <Badge v-if="st.status" variant="outline" class="text-[10px]">
+                            HTTP {{ st.status }}
+                          </Badge>
+                        </div>
+                      </div>
+                      <div class="relative">
+                        <pre class="scroll-thin max-h-56 overflow-auto bg-zinc-950 p-3.5 pr-12 text-xs leading-5 text-zinc-100">{{ pretty(st.ok ? st.data : st.error) }}</pre>
+                        <Button
+                          variant="ghost"
+                          size="icon-xs"
+                          class="absolute right-2 top-2 text-zinc-400 hover:bg-zinc-800 hover:text-zinc-100"
+                          title="复制该步骤结果"
+                          @click="copyText(pretty(st.ok ? st.data : st.error))"
+                        >
+                          <Copy class="size-3.5" />
+                        </Button>
+                      </div>
+                    </div>
+                  </div>
+                  <div v-else class="relative">
                     <pre class="scroll-thin max-h-64 overflow-auto bg-zinc-950 p-3.5 pr-12 text-xs leading-5 text-zinc-100">{{ pretty(msg.result.ok ? msg.result.response : msg.result.error) }}</pre>
                     <Button
                       variant="ghost"

@@ -178,13 +178,45 @@ def cancel_reply(task: dict[str, Any]) -> str:
 
 
 def compose_messages(task: dict[str, Any], slots: dict[str, Any], result: dict[str, Any]) -> list[dict[str, str]]:
+    steps = result.get("steps") or []
+    if len(steps) > 1:
+        system = (
+            f"你是一名专业、友好的客服助手。系统已按顺序执行任务「{task['name']}」的多个业务接口并拿到了每一步结果。"
+            f"{PERSONA}"
+            "请综合各步骤的结果，用与用户相同的语言自然、简洁地向用户说明，可以使用 Markdown（列表、加粗等）。\n"
+            "要求：\n"
+            "1. 以最后一步的结果作为最终业务结论，前面的步骤只用于说明办理过程，不要把中间状态当成最终结果；\n"
+            "2. 全部成功时简洁说明办理结果，不要罗列原始 JSON 或内部字段名；\n"
+            "3. 如果某一步失败，请先温柔地安抚用户，再礼貌说明失败发生在哪一步、失败原因是什么并给出下一步建议；不要编造结果中没有的信息。"
+        )
+        payload = [
+            {
+                "step": s.get("key"),
+                "name": s.get("name"),
+                "ok": s.get("ok"),
+                "status": s.get("status"),
+                "attempts": s.get("attempts"),
+                "data": s.get("data") if s.get("ok") else None,
+                "error": s.get("error"),
+            }
+            for s in steps
+        ]
+        user = (
+            f"用户提交的信息：{json.dumps(slots, ensure_ascii=False)}\n"
+            f"整体是否成功：{bool(result.get('ok'))}\n"
+            f"失败步骤：{result.get('failed_step') or '无'}\n"
+            f"各步骤执行结果：{json.dumps(payload, ensure_ascii=False)}"
+        )
+        return [{"role": "system", "content": system}, {"role": "user", "content": user}]
+
     system = (
         f"你是一名专业、友好的客服助手。系统已调用任务接口「{task['name']}」并拿到了结果。"
         f"{PERSONA}"
         "请根据接口返回的真实结果，用与用户相同的语言自然、简洁地向用户说明，可以使用 Markdown（列表、加粗等）。"
         "不要编造结果中没有的信息；如果接口调用失败，请先温柔地安抚用户，再礼貌说明失败原因并给出下一步建议。"
     )
-    payload: Any = result.get("data") if result.get("ok") else result.get("error")
+    data = result.get("response") if "response" in result else result.get("data")
+    payload: Any = data if result.get("ok") else result.get("error")
     user = (
         f"用户提交的信息：{json.dumps(slots, ensure_ascii=False)}\n"
         f"接口返回：{json.dumps(payload, ensure_ascii=False)}"
@@ -349,7 +381,17 @@ def followup_fallback(
 
 
 def fallback_answer(task: dict[str, Any], result: dict[str, Any]) -> str:
+    steps = result.get("steps") or []
     if result.get("ok"):
-        data = result.get("data")
+        data = result.get("response") if "response" in result else result.get("data")
+        if len(steps) > 1:
+            lines = [f"已为您完成「{task['name']}」啦～执行过程："]
+            for i, s in enumerate(steps, 1):
+                suffix = f"（轮询 {s.get('attempts')} 次）" if s.get("type") == "poll" and s.get("attempts") else ""
+                lines.append(f"{i}. {s.get('name')}：成功{suffix}")
+            lines.append(f"\n最终结果：\n\n```json\n{task_runner.pretty(data)}\n```")
+            return "\n".join(lines)
         return f"已为您办好「{task['name']}」啦～结果如下：\n\n```json\n{task_runner.pretty(data)}\n```"
-    return f"抱歉呀，调用「{task['name']}」接口时出了点小问题：{result.get('error') or '未知错误'}。您别着急，可以稍后重试，或者换一项业务试试～"
+    failed = next((s for s in steps if s.get("key") == result.get("failed_step")), None)
+    where = f"在「{failed.get('name')}」这一步" if failed and failed.get("name") else ""
+    return f"抱歉呀，{where}调用「{task['name']}」接口时出了点小问题：{result.get('error') or '未知错误'}。您别着急，可以稍后重试，或者换一项业务试试～"
