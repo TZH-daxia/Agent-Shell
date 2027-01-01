@@ -2,7 +2,6 @@
 import DOMPurify from 'dompurify'
 import {
   ArrowUp,
-  Bot,
   Boxes,
   CheckCircle2,
   Circle,
@@ -13,16 +12,16 @@ import {
   MessageSquareText,
   Mic,
   RotateCcw,
-  Sparkles,
   Square,
   XCircle,
 } from 'lucide-vue-next'
 import { marked } from 'marked'
-import { computed, nextTick, onBeforeUnmount, ref, watch } from 'vue'
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 import { transcribeAudio } from '@/api'
 import type { TaskDef } from '@/api'
 import { blobToWav16k } from '@/lib/audio'
+import AgentMascot from '@/components/AgentMascot.vue'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import {
@@ -51,13 +50,20 @@ const lastAssistantId = computed(() => {
   return null
 })
 
-const currentTask = computed(() => {
+const latestState = computed(() => {
   for (let i = chat.messages.length - 1; i >= 0; i--) {
     const m = chat.messages[i]
-    if (m.role === 'assistant' && m.state?.phase === 'collect' && m.state.task) return m.state.task
+    if (m.role === 'assistant' && m.state) return m.state
   }
   return null
 })
+
+const currentTask = computed(() => {
+  const st = latestState.value
+  return st && st.phase === 'collect' && st.task ? st.task : null
+})
+
+const parkedTasks = computed(() => latestState.value?.parked ?? [])
 
 function renderMd(text: string): string {
   try {
@@ -288,6 +294,11 @@ async function toggleMic() {
   mediaRecorder.ondataavailable = (e) => {
     if (e.data && e.data.size > 0) chunks.push(e.data)
   }
+  mediaRecorder.onerror = () => {
+    cleanupRecorder()
+    transcribing.value = false
+    toast.error('录音过程中出现错误，请重试')
+  }
   mediaRecorder.onstop = async () => {
     const blob = new Blob(chunks, { type: recordMime || 'audio/webm' })
     const hadSpeech = speechDetected
@@ -298,23 +309,46 @@ async function toggleMic() {
       return
     }
     transcribing.value = true
+    const loadingId = toast.loading('正在识别语音…')
+    let watchdog: number | null = null
+    let done = false
+    const finish = () => {
+      if (done) return
+      done = true
+      if (watchdog !== null) {
+        window.clearTimeout(watchdog)
+        watchdog = null
+      }
+      transcribing.value = false
+    }
+    // failsafe: never leave the mic button spinning forever
+    watchdog = window.setTimeout(() => {
+      if (done) return
+      finish()
+      toast.error('语音识别失败', {
+        id: loadingId,
+        description: '识别超时，请重试',
+        duration: 8000,
+      })
+    }, 75000)
     try {
       const wav = await blobToWav16k(blob)
       const res = await transcribeAudio(wav)
       const text = (res.text || '').trim()
       if (!text) {
-        toast.error('没有识别到内容，请靠近麦克风再试一次')
+        toast.error('没有识别到内容，请靠近麦克风再试一次', { id: loadingId, duration: 6000 })
       } else {
         const cur = draft.value
         const sep = cur && !/[，。,.!?！？\s]$/.test(cur) ? '，' : ''
         draft.value = cur ? `${cur}${sep}${text}` : text
-        toast.success('语音已转为文字')
+        toast.success('语音已转为文字', { id: loadingId })
         focusDraft()
       }
     } catch (err: any) {
-      toast.error(err?.message || '语音识别失败，请重试')
+      const message = err?.message || '语音识别失败，请重试'
+      toast.error('语音识别失败', { id: loadingId, description: message, duration: 8000 })
     } finally {
-      transcribing.value = false
+      finish()
     }
   }
   startAnalyzer(mediaStream!)
@@ -340,11 +374,22 @@ onBeforeUnmount(() => {
   cleanupRecorder()
 })
 
+function scrollToBottom() {
+  if (!scrollEl.value) return
+  scrollEl.value.scrollTop = chat.messages.length ? scrollEl.value.scrollHeight : 0
+}
+
+onMounted(async () => {
+  await nextTick()
+  scrollToBottom()
+  requestAnimationFrame(scrollToBottom)
+})
+
 watch(
   () => chat.tick,
   async () => {
     await nextTick()
-    if (scrollEl.value) scrollEl.value.scrollTop = scrollEl.value.scrollHeight
+    scrollToBottom()
   },
 )
 </script>
@@ -357,9 +402,6 @@ watch(
       <!-- top bar -->
       <div class="flex items-center justify-between gap-3 border-b px-4 py-3">
         <div class="flex min-w-0 items-center gap-2.5">
-          <div class="flex size-8 items-center justify-center rounded-lg bg-primary/10 text-primary">
-            <Bot class="size-4" />
-          </div>
           <div class="min-w-0">
             <div class="text-sm font-medium">对话调试</div>
             <div class="flex items-center gap-1.5 text-xs text-muted-foreground">
@@ -369,6 +411,10 @@ watch(
                   <span class="relative inline-flex size-1.5 rounded-full bg-emerald-500" />
                 </span>
                 正在办理：{{ currentTask.name }}
+              </template>
+              <template v-else-if="parkedTasks.length">
+                <span class="size-1.5 rounded-full bg-amber-500" />
+                已暂存：{{ parkedTasks.map((p) => p.name).join('、') }}
               </template>
               <template v-else>待命中，等待用户提问</template>
             </div>
@@ -390,13 +436,11 @@ watch(
       <!-- messages -->
       <div ref="scrollEl" class="scroll-thin flex-1 overflow-y-auto px-4 py-5 sm:px-6">
         <!-- welcome / empty -->
-        <div v-if="chat.messages.length === 0" class="flex h-full flex-col items-center justify-center">
-          <div class="flex size-14 items-center justify-center rounded-2xl bg-gradient-to-br from-primary to-primary/60 text-primary-foreground shadow-lg shadow-primary/20">
-            <Sparkles class="size-7" />
-          </div>
-          <h2 class="mt-4 text-lg font-semibold tracking-tight">您好，我是智能客服助手</h2>
+        <div v-if="chat.messages.length === 0" class="flex min-h-full flex-col items-center justify-center py-2">
+          <AgentMascot :size="128" state="idle" />
+          <h2 class="mt-4 text-lg font-semibold tracking-tight">您好，我是智能客服</h2>
           <p class="mt-1.5 max-w-md text-center text-sm text-muted-foreground">
-            我可以帮您办理以下业务。点击任一任务开始，或直接在下方描述您的问题，我会自动识别您的意图。
+            我是 Agent Shell 的物流智能客服～无论查订单、办退款还是预约门店，都可以放心交给我，我来帮您搞定！
           </p>
 
           <div v-if="enabledTasks.length" class="mt-6 grid w-full max-w-2xl gap-3 sm:grid-cols-2">
@@ -443,9 +487,11 @@ watch(
 
             <!-- assistant -->
             <div v-else class="flex gap-3">
-              <div class="mt-0.5 flex size-8 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
-                <Sparkles class="size-4" />
-              </div>
+              <AgentMascot
+                :size="32"
+                :state="msg.streaming ? (msg.content ? 'talking' : 'thinking') : 'idle'"
+                class="mt-0.5"
+              />
               <div class="min-w-0 flex-1 space-y-2.5">
                 <!-- steps -->
                 <div v-if="msg.steps?.length" class="space-y-1 pt-0.5">
@@ -692,7 +738,7 @@ watch(
                     type="submit"
                     size="icon-sm"
                     variant="default"
-                    class="size-9 rounded-full shadow-sm shadow-primary/25 transition-all duration-200 hover:shadow-md hover:shadow-primary/30 active:scale-95 disabled:opacity-35 disabled:shadow-none"
+                    class="size-9 rounded-full bg-blue-600 text-white shadow-sm shadow-blue-500/30 transition-all duration-200 hover:bg-blue-700 hover:shadow-md hover:shadow-blue-500/30 active:scale-95 disabled:bg-blue-600 disabled:opacity-35 disabled:shadow-none"
                     :disabled="!draft.trim() || transcribing"
                     aria-label="发送"
                   >

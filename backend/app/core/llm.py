@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from typing import Any, AsyncGenerator
 
@@ -64,26 +65,33 @@ async def chat_json(system: str, user: str, timeout: float = 40.0) -> dict[str, 
         "temperature": 0,
         "stream": False,
     }
-    try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            resp = await client.post(
-                f"{settings.llm_base_url}/chat/completions",
-                headers=_headers(),
-                json={**payload, "response_format": {"type": "json_object"}},
-            )
-            if resp.status_code >= 400:
+    http_timeout = httpx.Timeout(connect=8.0, read=timeout, write=timeout, pool=timeout)
+    for attempt in range(3):
+        try:
+            async with httpx.AsyncClient(timeout=http_timeout) as client:
                 resp = await client.post(
-                    f"{settings.llm_base_url}/chat/completions", headers=_headers(), json=payload
+                    f"{settings.llm_base_url}/chat/completions",
+                    headers=_headers(),
+                    json={**payload, "response_format": {"type": "json_object"}},
                 )
-            resp.raise_for_status()
-            content = resp.json()["choices"][0]["message"]["content"]
-            parsed = _parse_json(content)
-            if parsed is None:
-                log.warning("chat_json returned non-JSON content: %r", content[:200])
-            return parsed
-    except Exception as exc:
-        log.warning("chat_json failed: %s: %s", type(exc).__name__, exc)
-        return None
+                if resp.status_code >= 400:
+                    resp = await client.post(
+                        f"{settings.llm_base_url}/chat/completions", headers=_headers(), json=payload
+                    )
+                resp.raise_for_status()
+                content = resp.json()["choices"][0]["message"]["content"]
+                parsed = _parse_json(content)
+                if parsed is None:
+                    log.warning("chat_json returned non-JSON content: %r", content[:200])
+                return parsed
+        except (httpx.NetworkError, httpx.TimeoutException) as exc:
+            log.warning("chat_json network error (attempt %d/3): %s: %s", attempt + 1, type(exc).__name__, exc)
+            if attempt < 2:
+                await asyncio.sleep(0.6 * (attempt + 1))
+        except Exception as exc:
+            log.warning("chat_json failed: %s: %s", type(exc).__name__, exc)
+            return None
+    return None
 
 
 async def chat_stream(messages: list[dict[str, str]], timeout: float = 90.0) -> AsyncGenerator[str, None]:
@@ -96,30 +104,43 @@ async def chat_stream(messages: list[dict[str, str]], timeout: float = 90.0) -> 
         "temperature": 0.3,
         "stream": True,
     }
-    try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
-            async with client.stream(
-                "POST", f"{settings.llm_base_url}/chat/completions", headers=_headers(), json=payload
-            ) as resp:
-                if resp.status_code >= 400:
-                    log.warning("chat_stream http %s", resp.status_code)
-                    return
-                async for line in resp.aiter_lines():
-                    if not line or not line.startswith("data:"):
-                        continue
-                    chunk = line[5:].strip()
-                    if chunk == "[DONE]":
-                        break
-                    try:
-                        data = json.loads(chunk)
-                        delta = data["choices"][0].get("delta", {}).get("content") or ""
-                        if delta:
-                            yield delta
-                    except Exception:
-                        continue
-    except Exception as exc:
-        log.warning("chat_stream failed: %s: %s", type(exc).__name__, exc)
-        return
+    http_timeout = httpx.Timeout(connect=8.0, read=timeout, write=timeout, pool=timeout)
+    for attempt in range(3):
+        emitted = False
+        try:
+            async with httpx.AsyncClient(timeout=http_timeout) as client:
+                async with client.stream(
+                    "POST", f"{settings.llm_base_url}/chat/completions", headers=_headers(), json=payload
+                ) as resp:
+                    if resp.status_code >= 400:
+                        log.warning("chat_stream http %s (attempt %d/3)", resp.status_code, attempt + 1)
+                        if resp.status_code >= 500 and attempt < 2:
+                            await asyncio.sleep(0.6 * (attempt + 1))
+                            continue
+                        return
+                    async for line in resp.aiter_lines():
+                        if not line or not line.startswith("data:"):
+                            continue
+                        chunk = line[5:].strip()
+                        if chunk == "[DONE]":
+                            return
+                        try:
+                            data = json.loads(chunk)
+                            delta = data["choices"][0].get("delta", {}).get("content") or ""
+                            if delta:
+                                emitted = True
+                                yield delta
+                        except Exception:
+                            continue
+            return
+        except (httpx.NetworkError, httpx.TimeoutException) as exc:
+            log.warning("chat_stream network error (attempt %d/3): %s: %s", attempt + 1, type(exc).__name__, exc)
+            if emitted or attempt == 2:
+                return
+            await asyncio.sleep(0.6 * (attempt + 1))
+        except Exception as exc:
+            log.warning("chat_stream failed: %s: %s", type(exc).__name__, exc)
+            return
 
 
 async def transcribe(
@@ -144,6 +165,14 @@ async def transcribe(
     except httpx.TimeoutException:
         log.warning("asr timeout")
         raise RuntimeError("语音识别超时，请重试")
+    except httpx.NetworkError as exc:
+        log.warning(
+            "asr connect failed url=%s: %s: %s",
+            settings.asr_url,
+            type(exc).__name__,
+            exc,
+        )
+        raise RuntimeError("无法连接语音识别服务（上游网络异常或代理不可用），请检查网络后重试")
     except Exception as exc:
         log.warning("asr request failed: %s: %s", type(exc).__name__, exc)
         raise RuntimeError(f"语音识别请求失败：{type(exc).__name__}: {exc}")

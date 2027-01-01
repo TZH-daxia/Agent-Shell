@@ -9,6 +9,11 @@ from app.domain.slots import coerce, label, present
 
 CANCEL_WORDS = ("取消", "算了", "不用了", "不办了", "退出", "重新选择", "换个任务", "返回")
 FILLER_WORDS = {"嗯", "哦", "好的", "好", "谢谢", "知道了", "行", "ok", "OK"}
+# Phrases meaning the user cannot provide the requested information (rule fallback only).
+NO_INFO_WORDS = (
+    "不知道", "不记得", "记不清", "想不起来", "不清楚", "忘了", "忘记了",
+    "找不到", "提供不了", "给不了", "办不了", "没带", "没有", "查不到", "说不清",
+)
 SEARCH_HINT_WORDS = (
     "搜索", "搜一下", "查一下", "查查", "最新", "新闻", "今天", "今日", "现在", "实时",
     "天气", "股价", "汇率", "价格", "多少钱", "比分", "赛程", "发布", "版本", "最近", "今年", "热搜",
@@ -30,6 +35,12 @@ def needs_search(text: str) -> bool:
 
 def _norm(text: str) -> str:
     return (text or "").lower().strip()
+
+
+def _is_no_info(text: str) -> bool:
+    """True when the utterance only says the user cannot provide the information."""
+    t = (text or "").strip()
+    return bool(t) and any(w in t for w in NO_INFO_WORDS)
 
 
 def rule_route(text: str, tasks: list[dict[str, Any]]) -> str | None:
@@ -85,7 +96,9 @@ def _overlaps(span: tuple[int, int], used: list[tuple[int, int]]) -> bool:
     return any(not (e <= us or s >= ue) for us, ue in used)
 
 
-def _assign_free_segments(missing: list[dict[str, Any]], free: list[str], assign) -> None:
+def _assign_free_segments(
+    missing: list[dict[str, Any]], free: list[str], assign, *, allow_positional: bool = True
+) -> None:
     remaining = list(missing)
     pool = list(free)
 
@@ -173,7 +186,7 @@ def _assign_free_segments(missing: list[dict[str, Any]], free: list[str], assign
                     break
 
     # positional leftovers (only when there is enough evidence to map in order)
-    if remaining and len(pool) >= len(remaining):
+    if allow_positional and remaining and len(pool) >= len(remaining):
         for f, seg in zip(list(remaining), list(pool)):
             if f.get("type") == "number":
                 m = re.search(r"(?<![A-Za-z0-9])-?\d+(?:\.\d+)?", seg)
@@ -237,17 +250,18 @@ def rule_extract(
 
     # 3) free segments: blank out consumed spans, then match remaining fields token by token
     missing = missing_fields_now()
-    if not missing:
+    if not missing or _is_no_info(text):
         return result
     filled = text
     for s, e in sorted(used, reverse=True):
         filled = filled[:s] + "，" + filled[e:]
     tokens = [t.strip() for t in re.split(r"[,，、;；\n\s]+", filled) if t.strip()]
+    tokens = [t for t in tokens if not _is_no_info(t)]
     if len(missing) == 1 and not tokens:
         tokens = [text.strip()]
-    if assume_answer and len(tokens) == 1 and tokens[0] not in FILLER_WORDS:
+    if assume_answer and len(tokens) == 1 and tokens[0] not in FILLER_WORDS and not _is_no_info(tokens[0]):
         # the assistant just asked for the first missing field -> treat a bare reply as its answer
         if not any(k in result for k in [f["name"] for f in missing]) and assign(missing[0], tokens[0]):
             return result
-    _assign_free_segments(missing, tokens, assign)
+    _assign_free_segments(missing, tokens, assign, allow_positional=assume_answer)
     return result

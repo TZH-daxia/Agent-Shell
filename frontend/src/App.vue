@@ -1,6 +1,7 @@
 <script setup lang="ts">
-import { LayoutGrid, MessageSquareText, Sparkles } from 'lucide-vue-next'
+import { LayoutGrid, MessageSquareText } from 'lucide-vue-next'
 import { onMounted, ref } from 'vue'
+import AgentMascot from '@/components/AgentMascot.vue'
 import { Badge } from '@/components/ui/badge'
 import { Toaster } from '@/components/ui/sonner'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
@@ -23,9 +24,7 @@ onMounted(() => {
     <header class="sticky top-0 z-40 border-b bg-background/75 backdrop-blur">
       <div class="mx-auto flex h-14 max-w-6xl items-center justify-between gap-3 px-4">
         <div class="flex items-center gap-2.5">
-          <div class="flex size-8 items-center justify-center rounded-lg bg-gradient-to-br from-primary to-primary/55 text-primary-foreground shadow-sm">
-            <Sparkles class="size-4" />
-          </div>
+          <AgentMascot :size="38" state="idle" />
           <div class="leading-tight">
             <div class="text-sm font-semibold tracking-tight">Agent Shell</div>
             <div class="text-[11px] text-muted-foreground">可配置 AI 客服壳</div>
@@ -56,9 +55,6 @@ onMounted(() => {
               <MessageSquareText class="size-3.5" /> 对话调试
             </TabsTrigger>
           </TabsList>
-          <span class="hidden text-xs text-muted-foreground md:block">
-            工作台定义任务与必填字段 → Agent 自动路由、追问、调用接口、流式输出
-          </span>
         </div>
         <TabsContent value="workbench">
           <WorkbenchView />

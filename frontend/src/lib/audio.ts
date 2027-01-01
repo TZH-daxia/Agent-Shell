@@ -3,7 +3,11 @@
  * 16 kHz mono 16-bit PCM WAV file, which is the format DeepSeek ASR accepts
  * (POST /v1/tools/asr: 16-bit PCM WAV or Ogg Opus, ≤ 8 MiB, ≤ 120 s).
  */
+const DECODE_TIMEOUT_MS = 8000
+const MAX_SECONDS = 120
+
 export async function blobToWav16k(blob: Blob): Promise<Blob> {
+  if (!blob.size) throw new Error('录音内容为空，请重试')
   const arrayBuf = await blob.arrayBuffer()
   const AudioCtx: typeof AudioContext =
     window.AudioContext || (window as any).webkitAudioContext
@@ -12,19 +16,32 @@ export async function blobToWav16k(blob: Blob): Promise<Blob> {
   const ctx = new AudioCtx()
   let audioBuf: AudioBuffer
   try {
-    audioBuf = await ctx.decodeAudioData(arrayBuf.slice(0))
-  } catch {
+    audioBuf = await Promise.race([
+      ctx.decodeAudioData(arrayBuf.slice(0)),
+      new Promise<never>((_, reject) =>
+        setTimeout(() => reject(new Error('音频解码超时，请重试')), DECODE_TIMEOUT_MS),
+      ),
+    ])
+  } catch (err: any) {
     await ctx.close().catch(() => {})
-    throw new Error('音频解码失败，请重试')
+    const msg = err?.message || ''
+    throw new Error(msg.includes('超时') ? msg : '音频解码失败，请重试')
   }
   await ctx.close().catch(() => {})
 
+  const duration = audioBuf.duration
+  if (!Number.isFinite(duration) || duration <= 0) {
+    throw new Error('录音时长异常，请重试')
+  }
   const targetRate = 16000
   const channels = Math.min(audioBuf.numberOfChannels, 2)
   const chans: Float32Array[] = []
   for (let c = 0; c < channels; c++) chans.push(audioBuf.getChannelData(c))
 
-  const length = Math.max(1, Math.ceil(audioBuf.duration * targetRate))
+  const length = Math.min(
+    Math.max(1, Math.ceil(duration * targetRate)),
+    MAX_SECONDS * targetRate,
+  )
   const mono = new Float32Array(length)
   const ratio = audioBuf.sampleRate / targetRate
 

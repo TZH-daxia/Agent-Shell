@@ -63,6 +63,22 @@ def merge_slots(task: dict[str, Any], current: dict[str, Any], incoming: dict[st
 def state_payload(sess: dict[str, Any], tasks_by_id: dict[str, dict[str, Any]]) -> dict[str, Any]:
     """Build the `state` SSE event payload from the current session."""
     task = tasks_by_id.get(sess.get("task_id") or "")
+    parked: list[dict[str, Any]] = []
+    for tid, item in (sess.get("parked") or {}).items():
+        p_task = tasks_by_id.get(tid)
+        p_slots = item.get("slots") or {}
+        if not p_task:
+            continue
+        parked.append(
+            {
+                "task_id": tid,
+                "name": item.get("name") or p_task["name"],
+                "slots": p_slots,
+                "missing": [
+                    {"name": f["name"], "label": label(f)} for f in missing_fields(p_task, p_slots)
+                ],
+            }
+        )
     return {
         "phase": sess.get("phase", "idle"),
         "task": {"id": task["id"], "name": task["name"], "description": task.get("description", "")} if task else None,
@@ -75,4 +91,5 @@ def state_payload(sess: dict[str, Any], tasks_by_id: dict[str, dict[str, Any]]) 
             if task
             else []
         ),
+        "parked": parked,
     }

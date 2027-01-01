@@ -82,16 +82,34 @@ export const resetSession = (sessionId: string) =>
 export async function transcribeAudio(blob: Blob): Promise<{ text: string; duration_ms?: number }> {
   const fd = new FormData()
   fd.append('file', blob, 'speech.wav')
-  const res = await fetch('/api/asr', { method: 'POST', body: fd })
+  const ctrl = new AbortController()
+  const timer = setTimeout(() => ctrl.abort(), 60_000)
+  let res: Response
+  try {
+    res = await fetch('/api/asr', { method: 'POST', body: fd, signal: ctrl.signal })
+  } catch (err: any) {
+    if (err?.name === 'AbortError') throw new Error('语音识别超时，请稍后重试')
+    throw new Error('无法连接语音识别服务，请检查网络或后端是否已启动')
+  } finally {
+    clearTimeout(timer)
+  }
   if (!res.ok) {
-    let detail = `语音识别失败 (${res.status})`
-    try {
-      const body = await res.json()
-      if (typeof body?.detail === 'string') detail = body.detail
-    } catch {
-      /* ignore */
+    let detail = ''
+    const raw = await res.text().catch(() => '')
+    if (raw) {
+      try {
+        const body = JSON.parse(raw)
+        if (typeof body?.detail === 'string') detail = body.detail
+        else if (typeof body?.message === 'string') detail = body.message
+      } catch {
+        detail = raw.trim().slice(0, 200)
+      }
     }
-    throw new Error(detail)
+    const prefix =
+      res.status === 502 || res.status === 503 || res.status === 504
+        ? `语音识别服务暂时不可用（HTTP ${res.status}）`
+        : `语音识别失败（HTTP ${res.status}）`
+    throw new Error(detail ? `${prefix}：${detail}` : prefix)
   }
   return res.json()
 }

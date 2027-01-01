@@ -54,9 +54,10 @@ class Settings:
     search_top_k: int = field(default_factory=lambda: _int("SEARCH_TOP_K", 5))
     port: int = field(default_factory=lambda: _int("PORT", 8000))
 
-    # 会话记忆：最多保留的消息条数 / 每次注入模型的最近消息条数
-    history_max_messages: int = field(default_factory=lambda: _int("HISTORY_MAX_MESSAGES", 12))
-    history_prompt_messages: int = field(default_factory=lambda: _int("HISTORY_PROMPT_MESSAGES", 6))
+    # 会话记忆：会话历史默认不截断（0=不限，仅在新对话/刷新页面时清空）；
+    # 每次注入模型的短期记忆条数（10 = 5 轮问答）
+    history_max_messages: int = field(default_factory=lambda: _int("HISTORY_MAX_MESSAGES", 0))
+    history_prompt_messages: int = field(default_factory=lambda: _int("HISTORY_PROMPT_MESSAGES", 10))
 
     # 调用真实任务接口的超时时间（秒）
     task_timeout_seconds: float = field(default_factory=lambda: _float("TASK_TIMEOUT_SECONDS", 25))

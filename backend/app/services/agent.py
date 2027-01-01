@@ -2,7 +2,7 @@
 
 状态机（会话保存在 session_repo）：
   idle --(路由命中任务)--> collect --(必填字段齐全)--> 执行接口 --> 流式总结 --> idle
-  collect --(用户取消)--> idle
+  collect 阶段由模型理解用户输入并决定：继续收集 / 结束任务(cancel) / 切换任务(switch) / 闲聊(chat)
 """
 
 from __future__ import annotations
@@ -59,6 +59,82 @@ def _task_options(tasks: list[dict[str, Any]]) -> list[dict[str, str]]:
 
 
 # --------------------------------------------------------------------------- #
+# parked drafts: temporarily save a task's progress and resume it later
+# --------------------------------------------------------------------------- #
+
+
+def _parked_map(sess: dict[str, Any]) -> dict[str, Any]:
+    parked = sess.get("parked")
+    if not isinstance(parked, dict):
+        parked = {}
+        sess["parked"] = parked
+    return parked
+
+
+def _park_task(sess: dict[str, Any], task: dict[str, Any], slots: dict[str, Any]) -> bool:
+    """Save the current progress of a task; returns True when something was saved."""
+    parked = _parked_map(sess)
+    saved = {
+        k: v
+        for k, v in (slots or {}).items()
+        if v is not None and str(v).strip() != ""
+    }
+    if saved:
+        parked[task["id"]] = {"name": task["name"], "slots": saved}
+        return True
+    parked.pop(task["id"], None)
+    return False
+
+
+def _take_parked(sess: dict[str, Any], task_id: str) -> dict[str, Any] | None:
+    """Pop the parked draft of a task and return its slots (None when nothing was parked)."""
+    item = _parked_map(sess).pop(task_id, None)
+    return dict(item.get("slots") or {}) if item else None
+
+
+def _parked_for_prompt(
+    sess: dict[str, Any], tasks_by_id: dict[str, dict[str, Any]]
+) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for tid, item in _parked_map(sess).items():
+        task = tasks_by_id.get(tid)
+        if not task:
+            continue
+        slots = item.get("slots") or {}
+        fields = task.get("fields") or []
+        collected = {
+            label(f): slots[f["name"]]
+            for f in fields
+            if f.get("name") in slots and slots.get(f["name"]) not in (None, "")
+        }
+        out.append(
+            {
+                "task_id": tid,
+                "name": task["name"],
+                "collected": collected,
+                "missing": [label(f) for f in missing_fields(task, slots)],
+            }
+        )
+    return out
+
+
+def _parked_brief(task: dict[str, Any], slots: dict[str, Any]) -> str:
+    fields = task.get("fields") or []
+    collected = [
+        f"{label(f)}：{slots[f['name']]}"
+        for f in fields
+        if f.get("name") in slots and slots.get(f["name"]) not in (None, "")
+    ]
+    missing = [label(f) for f in missing_fields(task, slots)]
+    parts = []
+    if collected:
+        parts.append("已填 " + "、".join(collected))
+    if missing:
+        parts.append("还差 " + "、".join(missing))
+    return "；".join(parts)
+
+
+# --------------------------------------------------------------------------- #
 # collect / execute stage
 # --------------------------------------------------------------------------- #
 
@@ -70,19 +146,28 @@ async def _guide_or_execute(
     *,
     fresh: bool,
     retry: bool = False,
+    resumed: bool = False,
 ) -> AsyncGenerator[str, None]:
     missing = missing_fields(task, sess["slots"])
 
     if missing:
-        fallback = prompts.followup_fallback(task, missing, fresh=fresh, retry=retry)
+        fallback = prompts.followup_fallback(task, missing, fresh=fresh, retry=retry, resumed=resumed)
         # the model writes the guidance / follow-up itself; the template above is only a fallback
         text = ""
         if llm.available():
-            async for delta in llm.chat_stream(prompts.followup_messages(sess, task, fresh=fresh, retry=retry)):
+            async for delta in llm.chat_stream(
+                prompts.followup_messages(sess, task, fresh=fresh, retry=retry, resumed=resumed)
+            ):
                 text += delta
                 yield ev("token", {"text": delta})
         if not text.strip():
-            log.info("[followup] task=%s llm unavailable/failed -> template fallback (fresh=%s retry=%s)", task["id"], fresh, retry)
+            log.info(
+                "[followup] task=%s llm unavailable/failed -> template fallback (fresh=%s retry=%s resumed=%s)",
+                task["id"],
+                fresh,
+                retry,
+                resumed,
+            )
             text = fallback
             async for chunk in _text_tokens(text):
                 yield ev("token", {"text": chunk})
@@ -142,7 +227,88 @@ async def _guide_or_execute(
 
     sess["history"].append({"role": "assistant", "content": full})
     session_repo.trim_history(sess)
+    # task finished -> drop any stored draft for it as well
+    _parked_map(sess).pop(task["id"], None)
     sess.update({"phase": "idle", "task_id": None, "slots": {}, "fail_count": 0})
+    yield ev("state", state_payload(sess, tasks_by_id))
+    yield ev("done", {})
+
+
+# --------------------------------------------------------------------------- #
+# task exit: cancel / switch / chit-chat while collecting
+# --------------------------------------------------------------------------- #
+
+
+async def _cancel_turn(
+    session_id: str,
+    sess: dict[str, Any],
+    task: dict[str, Any],
+    tasks: list[dict[str, Any]],
+    tasks_by_id: dict[str, dict[str, Any]],
+    text: str,
+    *,
+    reply: str,
+    source: str,
+) -> AsyncGenerator[str, None]:
+    """Exit the current task, reset the session to idle and confirm to the user."""
+    reply = (reply or "").strip() or prompts.cancel_reply(task)
+    _parked_map(sess).pop(task["id"], None)
+    sess.update({"phase": "idle", "task_id": None, "slots": {}, "fail_count": 0})
+    sess["history"].append({"role": "user", "content": text})
+    sess["history"].append({"role": "assistant", "content": reply})
+    session_repo.trim_history(sess)
+    log.info("[exit] session=%s task=%s action=cancel source=%s", session_id, task["id"], source)
+    yield ev("step", {"stage": "extracting", "status": "done", "label": f"已结束任务「{task['name']}」"})
+    async for chunk in _text_tokens(reply):
+        yield ev("token", {"text": chunk})
+    yield ev("options", _task_options(tasks))
+    yield ev("state", state_payload(sess, tasks_by_id))
+    yield ev("done", {})
+
+
+async def _park_turn(
+    session_id: str,
+    sess: dict[str, Any],
+    task: dict[str, Any],
+    tasks: list[dict[str, Any]],
+    tasks_by_id: dict[str, dict[str, Any]],
+    text: str,
+    *,
+    source: str = "llm",
+) -> AsyncGenerator[str, None]:
+    """Temporarily save the task's collected slots and go idle so it can be resumed later."""
+    slots = dict(sess.get("slots") or {})
+    saved = _park_task(sess, task, slots)
+    sess.update({"phase": "idle", "task_id": None, "slots": {}, "fail_count": 0})
+    if saved:
+        reply = (
+            f"已帮您把「{task['name']}」的办理进度暂存好啦～（{_parked_brief(task, slots)}）。"
+            f"等您方便时直接说“继续办理{task['name']}”，我马上接着帮您办哦～"
+        )
+    else:
+        reply = f"好的呀，先帮您暂停「{task['name']}」啦～需要时随时叫我哦。"
+    sess["history"].append({"role": "user", "content": text})
+    sess["history"].append({"role": "assistant", "content": reply})
+    session_repo.trim_history(sess)
+    log.info(
+        "[park] session=%s task=%s saved=%s source=%s slots=%s",
+        session_id,
+        task["id"],
+        saved,
+        source,
+        json.dumps(slots, ensure_ascii=False),
+    )
+    yield ev(
+        "step",
+        {
+            "stage": "extracting",
+            "status": "done",
+            "label": f"已暂存「{task['name']}」的办理进度" if saved else f"已暂停「{task['name']}」",
+        },
+    )
+    async for chunk in _text_tokens(reply):
+        yield ev("token", {"text": chunk})
+    yield ev("options", _task_options(tasks))
     yield ev("state", state_payload(sess, tasks_by_id))
     yield ev("done", {})
 
@@ -212,12 +378,15 @@ async def _chat_turn(
 
     yield ev("step", {"stage": "chatting", "status": "running", "label": "正在思考回复…"})
     full = ""
+    llm_failed = False
     if llm.available():
         async for delta in llm.chat_stream(prompts.chat_messages(sess, text, tasks, search_results)):
             full += delta
             yield ev("token", {"text": delta})
+        if not full.strip():
+            llm_failed = True
     if not full.strip():
-        full = prompts.chat_fallback_reply(text, tasks)
+        full = prompts.chat_fallback_reply(text, tasks, llm_failed=llm_failed)
         async for chunk in _text_tokens(full):
             yield ev("token", {"text": chunk})
     yield ev("step", {"stage": "chatting", "status": "done", "label": "已完成"})
@@ -247,11 +416,30 @@ async def run(session_id: str, message: str = "", task_id_hint: str | None = Non
             yield ev("error", {"message": "该任务不存在或已停用，请刷新任务列表后重试。"})
             yield ev("done", {})
             return
-        sess.update({"task_id": task["id"], "slots": {}, "phase": "collect", "fail_count": 0})
+        current = tasks_by_id.get(sess.get("task_id") or "")
+        if sess.get("phase") == "collect" and current and current["id"] != task["id"]:
+            _park_task(sess, current, sess.get("slots") or {})
+        restored = _take_parked(sess, task["id"])
+        resumed = restored is not None
+        sess.update(
+            {
+                "task_id": task["id"],
+                "slots": merge_slots(task, restored or {}, {}),
+                "phase": "collect",
+                "fail_count": 0,
+            }
+        )
         sess["history"].append({"role": "user", "content": f"我要办理：{task['name']}"})
-        yield ev("step", {"stage": "routing", "status": "done", "label": f"已选择任务「{task['name']}」"})
+        yield ev(
+            "step",
+            {
+                "stage": "routing",
+                "status": "done",
+                "label": f"已恢复「{task['name']}」的暂存进度" if resumed else f"已选择任务「{task['name']}」",
+            },
+        )
         yield ev("state", state_payload(sess, tasks_by_id))
-        async for e in _guide_or_execute(sess, task, tasks_by_id, fresh=True):
+        async for e in _guide_or_execute(sess, task, tasks_by_id, fresh=True, resumed=resumed):
             yield e
         return
 
@@ -260,32 +448,16 @@ async def run(session_id: str, message: str = "", task_id_hint: str | None = Non
         yield ev("done", {})
         return
 
-    # 1) cancel during an active task
-    if sess.get("phase") == "collect" and rule_engine.is_cancel(text):
-        task = tasks_by_id.get(sess.get("task_id") or "")
-        name = task["name"] if task else "当前任务"
-        sess.update({"phase": "idle", "task_id": None, "slots": {}, "fail_count": 0})
-        log.info("[cancel] session=%s task=%s", session_id, name)
-        reply = f"好的，已取消「{name}」。还有什么可以帮您？"
-        sess["history"].append({"role": "user", "content": text})
-        sess["history"].append({"role": "assistant", "content": reply})
-        session_repo.trim_history(sess)
-        yield ev("step", {"stage": "routing", "status": "done", "label": "已取消当前任务"})
-        async for chunk in _text_tokens(reply):
-            yield ev("token", {"text": chunk})
-        yield ev("options", _task_options(tasks))
-        yield ev("state", state_payload(sess, tasks_by_id))
-        yield ev("done", {})
-        return
-
-    # 2) idle -> route to a task
+    # 1) idle -> route to a task
     if sess.get("phase", "idle") != "collect":
         yield ev("step", {"stage": "routing", "status": "running", "label": "正在识别意图并匹配任务…"})
         decision: dict[str, Any] | None = None
         if llm.available():
             history = _history_text(sess)
             user_content = (f"最近对话：\n{history}\n\n" if history else "") + f"用户输入：{text}"
-            decision = await llm.chat_json(prompts.routing_system(tasks), user_content)
+            decision = await llm.chat_json(
+                prompts.routing_system(tasks, _parked_for_prompt(sess, tasks_by_id)), user_content
+            )
 
         routed: str | None = None
         route_slots: dict[str, Any] = {}
@@ -295,6 +467,29 @@ async def run(session_id: str, message: str = "", task_id_hint: str | None = Non
                 routed = decision["task_id"]
                 if isinstance(decision.get("slots"), dict):
                     route_slots = decision["slots"]
+            elif decision.get("action") == "cancel":
+                # the user wants to abandon a previously parked task -> drop its stored draft
+                cancel_id = str(decision.get("task_id") or "")
+                parked = _parked_map(sess)
+                if cancel_id in parked:
+                    item = parked.pop(cancel_id)
+                    name = item.get("name") or cancel_id
+                    reply = str(decision.get("reply") or "").strip() or (
+                        f"好的，已取消暂存的「{name}」，不再为您保留之前的办理进度。"
+                    )
+                    sess["history"].append({"role": "user", "content": text})
+                    sess["history"].append({"role": "assistant", "content": reply})
+                    session_repo.trim_history(sess)
+                    log.info("[park] session=%s dropped parked task=%s", session_id, cancel_id)
+                    yield ev(
+                        "step",
+                        {"stage": "routing", "status": "done", "label": f"已取消暂存任务「{name}」"},
+                    )
+                    async for chunk in _text_tokens(reply):
+                        yield ev("token", {"text": chunk})
+                    yield ev("state", state_payload(sess, tasks_by_id))
+                    yield ev("done", {})
+                    return
         else:
             # LLM unavailable or the call failed -> rule-based fallback
             routed = rule_engine.rule_route(text, tasks)
@@ -332,18 +527,28 @@ async def run(session_id: str, message: str = "", task_id_hint: str | None = Non
             return
 
         task = tasks_by_id[routed]
+        restored = _take_parked(sess, task["id"])
+        resumed = restored is not None
         sess.update({"task_id": task["id"], "slots": {}, "phase": "collect", "fail_count": 0})
         sess["history"].append({"role": "user", "content": text})
         if decision is None and not route_slots:
             route_slots = rule_engine.rule_extract(task, text, {})
-        sess["slots"] = merge_slots(task, {}, route_slots)
-        yield ev("step", {"stage": "routing", "status": "done", "label": f"已匹配任务「{task['name']}」"})
+        sess["slots"] = merge_slots(task, restored or {}, route_slots)
+        yield ev(
+            "step",
+            {
+                "stage": "routing",
+                "status": "done",
+                "label": f"已恢复「{task['name']}」的暂存进度，继续办理" if resumed else f"已匹配任务「{task['name']}」",
+            },
+        )
         yield ev("state", state_payload(sess, tasks_by_id))
-        async for e in _guide_or_execute(sess, task, tasks_by_id, fresh=True):
+        async for e in _guide_or_execute(sess, task, tasks_by_id, fresh=True, resumed=resumed):
             yield e
         return
 
-    # 3) collecting slots for the current task
+    # 3) collecting slots for the current task: the model understands the message and
+    #    decides whether to keep collecting, exit the task, switch or chat
     task = tasks_by_id.get(sess.get("task_id") or "")
     if not task:
         sess.update({"phase": "idle", "task_id": None, "slots": {}, "fail_count": 0})
@@ -354,24 +559,133 @@ async def run(session_id: str, message: str = "", task_id_hint: str | None = Non
         yield ev("done", {})
         return
 
-    yield ev("step", {"stage": "extracting", "status": "running", "label": f"正在提取「{task['name']}」所需信息…"})
-    extracted: dict[str, Any] | None = None
+    yield ev("step", {"stage": "extracting", "status": "running", "label": f"正在理解您关于「{task['name']}」的输入…"})
+    decision: dict[str, Any] | None = None
     if llm.available():
-        data = await llm.chat_json(prompts.extract_system(task, sess["slots"]), f"用户输入：{text}")
-        if data is not None and isinstance(data.get("slots"), dict):
-            extracted = data["slots"]
-    if extracted is None:
+        history = _history_text(sess)
+        user_content = (f"最近对话：\n{history}\n\n" if history else "") + f"用户输入：{text}"
+        decision = await llm.chat_json(
+            prompts.collect_decision_system(
+                task,
+                sess["slots"],
+                tasks,
+                int(sess.get("fail_count") or 0),
+                _parked_for_prompt(sess, tasks_by_id),
+            ),
+            user_content,
+        )
+
+    source = "llm"
+    if decision is not None:
+        action = str(decision.get("action") or "").strip().lower()
+        raw_slots = decision.get("slots") if isinstance(decision.get("slots"), dict) else {}
+
+        if action == "park":
+            async for e in _park_turn(
+                session_id, sess, task, tasks, tasks_by_id, text, source=source
+            ):
+                yield e
+            return
+
+        if action == "cancel":
+            async for e in _cancel_turn(
+                session_id,
+                sess,
+                task,
+                tasks,
+                tasks_by_id,
+                text,
+                reply=str(decision.get("reply") or ""),
+                source=source,
+            ):
+                yield e
+            return
+
+        if action == "switch" and decision.get("task_id") in tasks_by_id and decision.get("task_id") != task["id"]:
+            new_task = tasks_by_id[decision["task_id"]]
+            parked_now = _park_task(sess, task, sess.get("slots") or {})
+            restored = _take_parked(sess, new_task["id"])
+            resumed = restored is not None
+            new_slots = merge_slots(new_task, restored or {}, raw_slots)
+            sess.update({"task_id": new_task["id"], "slots": new_slots, "phase": "collect", "fail_count": 0})
+            sess["history"].append({"role": "user", "content": text})
+            session_repo.trim_history(sess)
+            log.info(
+                "[exit] session=%s task=%s action=switch new_task=%s parked=%s resumed=%s source=%s",
+                session_id,
+                task["id"],
+                new_task["id"],
+                parked_now,
+                resumed,
+                source,
+            )
+            if resumed:
+                label = f"已暂存「{task['name']}」，恢复「{new_task['name']}」的暂存进度"
+            elif parked_now:
+                label = f"已暂存「{task['name']}」的进度，切换到「{new_task['name']}」"
+            else:
+                label = f"已从「{task['name']}」切换到「{new_task['name']}」"
+            yield ev("step", {"stage": "extracting", "status": "done", "label": label})
+            yield ev("state", state_payload(sess, tasks_by_id))
+            async for e in _guide_or_execute(sess, new_task, tasks_by_id, fresh=True, resumed=resumed):
+                yield e
+            return
+
+        if action == "chat":
+            parked_now = _park_task(sess, task, sess.get("slots") or {})
+            sess.update({"phase": "idle", "task_id": None, "slots": {}, "fail_count": 0})
+            log.info(
+                "[exit] session=%s task=%s action=chat parked=%s source=%s",
+                session_id,
+                task["id"],
+                parked_now,
+                source,
+            )
+            yield ev(
+                "step",
+                {
+                    "stage": "extracting",
+                    "status": "done",
+                    "label": (
+                        f"已暂存「{task['name']}」的进度，进入闲聊 / 通用问答"
+                        if parked_now
+                        else f"已结束「{task['name']}」，进入闲聊 / 通用问答"
+                    ),
+                },
+            )
+            async for e in _chat_turn(session_id, sess, tasks, tasks_by_id, text):
+                yield e
+            return
+
+        # action == "collect" (or unknown): trust the model's extraction, {} means nothing new
+        extracted: dict[str, Any] = raw_slots
+    else:
+        source = "rules"
         # LLM unavailable or the call failed -> rule-based fallback
+        if rule_engine.is_cancel(text):
+            async for e in _cancel_turn(
+                session_id,
+                sess,
+                task,
+                tasks,
+                tasks_by_id,
+                text,
+                reply="",
+                source=source,
+            ):
+                yield e
+            return
         extracted = rule_engine.rule_extract(task, text, sess["slots"], assume_answer=True)
 
     before = dict(sess["slots"])
     sess["slots"] = merge_slots(task, sess["slots"], extracted)
     new_slots = {k: v for k, v in sess["slots"].items() if before.get(k) != v}
+    sess["fail_count"] = 0 if new_slots else int(sess.get("fail_count") or 0) + 1
     log.info(
         "[extract] session=%s task=%s source=%s new_slots=%s",
         session_id,
         task["id"],
-        "llm" if llm.available() else "rules",
+        source,
         json.dumps(new_slots, ensure_ascii=False),
     )
     if new_slots:

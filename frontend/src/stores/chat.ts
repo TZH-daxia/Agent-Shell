@@ -13,6 +13,12 @@ export interface ChatState {
   task: { id: string; name: string; description: string } | null
   slots: Record<string, any>
   missing: { name: string; label: string; question: string }[]
+  parked?: {
+    task_id: string
+    name: string
+    slots: Record<string, any>
+    missing: { name: string; label: string }[]
+  }[]
 }
 
 export interface ChatResult {
