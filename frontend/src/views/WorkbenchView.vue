@@ -151,8 +151,8 @@ async function runTest() {
 </script>
 
 <template>
-  <div class="space-y-6">
-    <div class="flex flex-wrap items-end justify-between gap-3">
+  <div class="flex min-h-0 flex-1 flex-col gap-4">
+    <div class="flex shrink-0 flex-wrap items-end justify-between gap-3">
       <div>
         <h2 class="text-xl font-semibold tracking-tight">任务接口工作台</h2>
         <p class="mt-1 text-sm text-muted-foreground">
@@ -169,25 +169,27 @@ async function runTest() {
       </div>
     </div>
 
-    <!-- empty -->
-    <Card v-if="!store.loading && store.tasks.length === 0" class="border-dashed">
-      <CardContent class="flex flex-col items-center justify-center gap-3 py-16 text-center">
-        <div class="flex size-12 items-center justify-center rounded-2xl bg-primary/10 text-primary">
-          <Boxes class="size-6" />
-        </div>
-        <div>
-          <p class="font-medium">还没有任务接口</p>
-          <p class="mt-1 text-sm text-muted-foreground">新建第一个任务接口，定义它需要的必填字段，就可以在对话中试用了</p>
-        </div>
-        <Button size="sm" @click="openCreate"><Plus class="size-4" /> 新建任务接口</Button>
-      </CardContent>
-    </Card>
+    <!-- scrollable task cards -->
+    <div class="scroll-thin -mr-2.5 min-h-0 flex-1 overflow-y-auto">
+      <!-- empty -->
+      <Card v-if="!store.loading && store.tasks.length === 0" class="border-dashed">
+        <CardContent class="flex flex-col items-center justify-center gap-3 py-16 text-center">
+          <div class="flex size-12 items-center justify-center rounded-2xl bg-primary/10 text-primary">
+            <Boxes class="size-6" />
+          </div>
+          <div>
+            <p class="font-medium">还没有任务接口</p>
+            <p class="mt-1 text-sm text-muted-foreground">新建第一个任务接口，定义它需要的必填字段，就可以在对话中试用了</p>
+          </div>
+          <Button size="sm" @click="openCreate"><Plus class="size-4" /> 新建任务接口</Button>
+        </CardContent>
+      </Card>
 
-    <!-- grid -->
-    <div v-else class="grid gap-4 md:grid-cols-2">
-      <Card
-        v-for="(t, i) in store.tasks"
-        :key="t.id"
+      <!-- grid -->
+      <div v-else class="grid gap-4 pb-1 md:grid-cols-2">
+        <Card
+          v-for="(t, i) in store.tasks"
+          :key="t.id"
         class="flex flex-col transition-shadow hover:shadow-md"
         :class="{ 'opacity-70': !t.enabled }"
       >
@@ -274,6 +276,7 @@ async function runTest() {
           </Button>
         </CardFooter>
       </Card>
+    </div>
     </div>
 
     <!-- editor dialog -->

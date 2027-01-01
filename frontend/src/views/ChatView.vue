@@ -395,12 +395,12 @@ watch(
 </script>
 
 <template>
-  <div class="mx-auto flex w-full max-w-4xl flex-col">
+  <div class="flex min-h-0 w-full flex-1 flex-col">
     <div
-      class="flex h-[calc(100vh-8.5rem)] min-h-[560px] flex-col overflow-hidden rounded-2xl border bg-card/90 shadow-sm backdrop-blur"
+      class="flex min-h-0 flex-1 flex-col overflow-hidden rounded-2xl border bg-card/90 shadow-sm backdrop-blur"
     >
       <!-- top bar -->
-      <div class="flex items-center justify-between gap-3 border-b px-4 py-3">
+      <div class="flex shrink-0 items-center justify-between gap-3 border-b px-4 py-3">
         <div class="flex min-w-0 items-center gap-2.5">
           <div class="min-w-0">
             <div class="text-sm font-medium">对话调试</div>
@@ -434,7 +434,7 @@ watch(
       </div>
 
       <!-- messages -->
-      <div ref="scrollEl" class="scroll-thin flex-1 overflow-y-auto px-4 py-5 sm:px-6">
+      <div ref="scrollEl" class="scroll-thin min-h-0 flex-1 overflow-y-auto px-4 py-5 sm:px-6">
         <!-- welcome / empty -->
         <div v-if="chat.messages.length === 0" class="flex min-h-full flex-col items-center justify-center py-2">
           <AgentMascot :size="128" state="idle" />
@@ -687,7 +687,7 @@ watch(
       </div>
 
       <!-- composer -->
-      <div class="border-t bg-muted/20 px-3 pb-3 pt-3 sm:px-4">
+      <div class="shrink-0 border-t bg-muted/20 px-3 pb-3 pt-3 sm:px-4">
         <form @submit.prevent="submit">
           <InputGroup class="rounded-2xl border-border/80 bg-background shadow-xs">
             <InputGroupTextarea

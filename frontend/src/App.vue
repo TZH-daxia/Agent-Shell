@@ -20,8 +20,8 @@ onMounted(() => {
 
 <template>
   <TooltipProvider :delay-duration="200">
-  <div class="min-h-full">
-    <header class="sticky top-0 z-40 border-b bg-background/75 backdrop-blur">
+  <div class="flex h-dvh flex-col overflow-hidden">
+    <header class="z-40 shrink-0 border-b bg-background/75 backdrop-blur">
       <div class="mx-auto flex h-14 max-w-6xl items-center justify-between gap-3 px-4">
         <div class="flex items-center gap-2.5">
           <AgentMascot :size="38" state="idle" />
@@ -44,9 +44,9 @@ onMounted(() => {
       </div>
     </header>
 
-    <main class="mx-auto w-full max-w-6xl px-4 py-5">
-      <Tabs v-model="tab" class="space-y-4">
-        <div class="flex items-center justify-between gap-3">
+    <main class="mx-auto flex min-h-0 w-full max-w-6xl flex-1 flex-col px-4 py-5">
+      <Tabs v-model="tab" class="min-h-0 flex-1 gap-4">
+        <div class="flex shrink-0 items-center justify-between gap-3">
           <TabsList>
             <TabsTrigger value="workbench" class="gap-1.5">
               <LayoutGrid class="size-3.5" /> 工作台
@@ -56,10 +56,10 @@ onMounted(() => {
             </TabsTrigger>
           </TabsList>
         </div>
-        <TabsContent value="workbench">
+        <TabsContent value="workbench" class="flex min-h-0 flex-col">
           <WorkbenchView />
         </TabsContent>
-        <TabsContent value="chat">
+        <TabsContent value="chat" class="flex min-h-0 flex-col">
           <ChatView />
         </TabsContent>
       </Tabs>
