@@ -68,7 +68,14 @@ function uid(): string {
 }
 
 function newSessionId(): string {
-  return 'sess-' + uid()
+  const charset = 'abcdefghijklmnopqrstuvwxyz0123456789'
+  const bytes = new Uint8Array(8)
+  try {
+    crypto.getRandomValues(bytes)
+  } catch {
+    for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256)
+  }
+  return 'session-' + Array.from(bytes, (b) => charset[b % charset.length]).join('')
 }
 
 export const useChatStore = defineStore('chat', () => {
